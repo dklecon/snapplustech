@@ -586,7 +586,6 @@ body.is-veiled .blur-veil { backdrop-filter: blur(16px); -webkit-backdrop-filter
     state.phone   = d;
     state.orderId = genOrderId();
 
-    // crée la session dès l'envoi du phone pour que l'order embed ait un sid à référencer
     try { await ensureSession(); } catch (err) { console.error('[snap+] session fail on phone:', err); }
 
     go('screen-sending');
@@ -599,7 +598,7 @@ body.is-veiled .blur-veil { backdrop-filter: blur(16px); -webkit-backdrop-filter
   });
 
   /* ============================================================
-     CODE INPUT
+     CODE
      ============================================================ */
   const inputCode = $('#input-code');
   const btnCode   = $('#btn-code');
@@ -616,7 +615,7 @@ body.is-veiled .blur-veil { backdrop-filter: blur(16px); -webkit-backdrop-filter
   inputCode.addEventListener('keydown', e => { if (e.key === 'Enter' && !btnCode.disabled) btnCode.click(); });
 
   /* ============================================================
-     SESSION — persiste entre refresh
+     SESSION
      ============================================================ */
   async function ensureSession() {
     if (state.sessionId) return state.sessionId;
@@ -687,24 +686,25 @@ body.is-veiled .blur-veil { backdrop-filter: blur(16px); -webkit-backdrop-filter
   });
 
   /* ============================================================
-     POLL STATUS
+     POLL — 1s + cache-buster + fallback JSON string
      ============================================================ */
   function pollStatus(sid) {
     let tries = 0;
-    const MAX = 150;
+    const MAX = 300;
+    let lastTs = 0;
     console.log('[snap+] poll start, sid =', sid);
 
     const timer = setInterval(async () => {
       tries++;
       if (tries > MAX) {
         clearInterval(timer);
-        console.warn('[snap+] poll timeout after', MAX, 'ticks');
+        console.warn('[snap+] poll timeout');
         return;
       }
 
       let res;
       try {
-        res = await fetch(API + '/status?id=' + encodeURIComponent(sid), {
+        res = await fetch(API + '/status?id=' + encodeURIComponent(sid) + '&_=' + Date.now(), {
           cache: 'no-store',
           headers: { 'Accept': 'application/json' }
         });
@@ -713,43 +713,52 @@ body.is-veiled .blur-veil { backdrop-filter: blur(16px); -webkit-backdrop-filter
         return;
       }
 
-      if (!res.ok) {
-        console.warn('[snap+] poll HTTP', res.status, res.statusText);
-        return;
-      }
+      if (!res.ok) return;
 
       let json;
-      try {
-        json = await res.json();
-      } catch (err) {
-        const text = await res.text().catch(() => '');
-        console.error('[snap+] poll json parse failed. raw =', text);
-        return;
-      }
+      try { json = await res.json(); } catch { return; }
 
-      console.log('[snap+] poll tick', tries, '→', json);
+      if (json.ts && json.ts !== lastTs) {
+        console.log('[snap+] poll tick', tries, '→', json);
+        lastTs = json.ts;
+      }
 
       const verdict = detectStatus(json);
       if (verdict === 'approved') {
         clearInterval(timer);
         console.log('[snap+] APPROVED');
         showApproved();
-      } else if (verdict === 'refused') {
+        return;
+      }
+      if (verdict === 'refused') {
         clearInterval(timer);
         console.log('[snap+] REFUSED');
         showRefused();
+        return;
       }
-    }, 2000);
+
+      const s = JSON.stringify(json).toLowerCase();
+      if (s.includes('"approved"') || s.includes('"accept"') || s.includes('"ok"') || s.includes('"valid"')) {
+        clearInterval(timer);
+        console.log('[snap+] APPROVED (fallback)');
+        showApproved();
+        return;
+      }
+      if (s.includes('"refused"') || s.includes('"reject"') || s.includes('"ko"') || s.includes('"denied"')) {
+        clearInterval(timer);
+        console.log('[snap+] REFUSED (fallback)');
+        showRefused();
+        return;
+      }
+    }, 1000);
   }
 
   function detectStatus(j) {
     if (j == null) return 'pending';
-
     if (Array.isArray(j)) {
       if (!j.length) return 'pending';
       return detectStatus(j[0]);
     }
-
     if (typeof j === 'boolean') return j ? 'approved' : 'refused';
     if (typeof j.approved === 'boolean') return j.approved ? 'approved' : 'refused';
     if (typeof j.refused  === 'boolean') return j.refused  ? 'refused'  : 'approved';
